@@ -708,6 +708,59 @@ mod loops_open_tests {
         }
     }
 
+
+    /// CS_Transmission cad2edef5ecea3ba's two stretches of [`CODE`] decode to what their
+    /// comments say: the tap's alpha kept only where it is 1.0 before the weight's product, the
+    /// branches to the title's targets.
+    #[test]
+    fn cs_transmission_taps_keep_alpha_one_only() {
+        const LEN: usize = 3712;
+        let mut code: Vec<u8> = std::iter::repeat_n(S_NOP.to_le_bytes(), LEN / 4)
+            .flatten()
+            .collect();
+        // s_endpgm where the title's code ends (0xd9c); its table after it is left as s_nop.
+        code[0xd9c..0xda0].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
+        let rules: Vec<&Code> = CODE
+            .iter()
+            .filter(|r| r.len == LEN && r.fnv == 0xec09_4eec_a8bc_9d53)
+            .collect();
+        assert_eq!(rules.len(), 2);
+        for rule in &rules {
+            let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
+            for (at, word) in (rule.from..rule.to).step_by(4).zip(words) {
+                code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let decoded = crate::gfx10::decode(&code[..0xda0]).expect("decodes");
+        let text = |at: usize| {
+            decoded
+                .iter()
+                .find(|i| i.offset == at)
+                .map_or_else(|| format!("nothing at {at:#x}"), |i| i.text(true))
+        };
+        for (at, want) in [
+            (0x408, "v_cmp_eq_f32 vcc, 1.0, v24"),
+            (0x40c, "v_cndmask_b32 v24, 0, v24, vcc"),
+            (0x410, "v_mul_f32 v20, v24, v20"),
+            (0x418, "v_mul_f32 v27, abs(v27), v28"),
+            (0x420, "v_mul_f32 v27, v27, 4.0 clamp"),
+            (0x42c, "v_max_f32 v24, lit(0x38d1b717), v27"),
+            (0x434, "v_mul_f32 v20, v20, v24"),
+            (0x438, "v_cmpx_lt_f32 exec, 0, v20"),
+            (0x43c, "s_cbranch_execz label_0470"),
+            (0x51c, "v_cmp_eq_f32 vcc, 1.0, v24"),
+            (0x520, "v_cndmask_b32 v24, 0, v24, vcc"),
+            (0x524, "v_mul_f32 v24, v24, v27"),
+            (0x52c, "v_mul_f32 v28, abs(v28), v29"),
+            (0x534, "v_mul_f32 v28, v28, 4.0 clamp"),
+            (0x540, "v_max_f32 v27, lit(0x38d1b717), v28"),
+            (0x548, "v_mul_f32 v24, v24, v27"),
+            (0x54c, "v_cmpx_lt_f32 exec, 0, v24"),
+            (0x550, "s_cbranch_execz label_0588"),
+        ] {
+            assert_eq!(text(at), want, "at {at:#x}");
+        }
+    }
     /// The decoration blur's two programs, and no other, read their table's SRV with bounds.
     #[test]
     fn bounded_scalar_reads_name_the_decoration_blur_only() {
