@@ -706,6 +706,86 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF80_0000, // 5728 s_nop 0 (v_cmpx_eq_u32 exec, 0, v19 in the title's code)
         ],
     },
+    // CS_Transmission cad2edef5ecea3ba, the water's transmission brought from the half-size
+    // image to the render size, over a list of 16x16 tiles of render pixels. A water pixel takes
+    // four texels of the half-size image around it (the loop 0x388-0x5a8, two taps a round, the
+    // offsets from the table at 0xda8): at each, the transmittance (table +0x60, image_load at
+    // 0x3e8 / 0x4fc) and its depth (+0xc0). The tap's weight is the transmittance's alpha (v24)
+    // times the bilinear weight (0x408 / 0x51c) times a depth weight of at least 1e-4
+    // (0x424-0x42c / 0x538-0x540); a tap with weight > 0 adds its colour (0x430 / 0x544).
+    //
+    // The writers of that image, CS_TV_Tiled 5dc3b25986622949 (0x381c), TV_Tiled_LocalLights
+    // 6f225b641c5b0708 (0x577c) and CS_TransmissionVolumetrics 6871d6e4b3ac9a10 (0x5864),
+    // store the alpha as a flag: 1.0 for a water texel, 0 for a dry one ((1, 1, 1, 0) at 0x1dc,
+    // 0x1ec, 0x180). But they write only the texels of the tiles in their own lists. A water pixel
+    // on the first or last row or column of a 16x16 tile takes two of its taps from the tile next
+    // to it, and where that tile has no water nobody writes its texels in this frame: they hold
+    // whatever the memory held. Where the image lies in the title's alias pool, which on a card
+    // under 10 GB shares memory with other resources (`crate::poolheap` in larp-gpu,
+    // `cardmem::share_pool`), that is another resource's bytes read as a transmittance, with an
+    // alpha that can be large, negative or NaN. Where the dry side meets the water at about the
+    // same depth (rocks, hulls, the shore) the depth weight is about 1, and the tap's colour
+    // comes out saturated, red, green or yellow, in a band along the waterline (seen at
+    // 2560x1440 on an RTX 5060 Ti 8 GB, 2026-12-07; with the four writers left out, LARP_LEAVE_OUT,
+    // the whole water showed the same colours).
+    //
+    // The replacement keeps a tap's alpha only where it is exactly 1.0: `v_cmp_eq_f32 vcc, 1.0,
+    // v24` and `v_cndmask_b32 v24, 0, v24, vcc` before the product. The rest of each stretch is
+    // the title's code, 8 bytes later, with the `s_cbranch_execz` to the same target (0x470,
+    // 0x588) and one s_nop fewer in front of the load. For what the writers store, 0 or 1, the
+    // weights are the same. The taps always include the half-size texel the pixel lies in (taps
+    // at floor(x / 2 - 0.25) and the next), which is a water texel wherever the writers ran over
+    // the pixel's tile, so the sum of the weights stays above 0 there. VCC is not read from
+    // 0x240 to its write at 0x5e8.
+    Code {
+        len: 3712,
+        fnv: 0xec09_4eec_a8bc_9d53,
+        from: 0x408,
+        to: 0x444,
+        every_host: true,
+        words: &[
+            0x7C04_30F2, // 408 v_cmp_eq_f32 vcc, 1.0, v24
+            0x0230_3080, // 40c v_cndmask_b32 v24, 0, v24, vcc
+            0x1028_2918, // 410 v_mul_f32 v20, v24, v20 (the title's at 0x408)
+            0x7E38_551C, // 414 v_rcp_f32 v28, v28
+            0xD508_011B, // 418 v_mul_f32 v27, abs(v27), v28
+            0x0002_391B,
+            0xD508_801B, // 420 v_mul_f32 v27, v27, 4.0 clamp
+            0x0001_ED1B,
+            0x0836_36F2, // 428 v_sub_f32 v27, 1.0, v27
+            0x2030_36FF, // 42c v_max_f32 v24, lit(0x38d1b717), v27
+            0x38D1_B717,
+            0x1028_3114, // 434 v_mul_f32 v20, v20, v24
+            0x7C22_2880, // 438 v_cmpx_lt_f32 exec, 0, v20
+            0xBF88_000C, // 43c s_cbranch_execz to 0x470
+            // 440 s_nop 0
+        ],
+    },
+    // CS_Transmission cad2edef5ecea3ba again: the second tap of the round, the same way.
+    Code {
+        len: 3712,
+        fnv: 0xec09_4eec_a8bc_9d53,
+        from: 0x51c,
+        to: 0x55c,
+        every_host: true,
+        words: &[
+            0x7C04_30F2, // 51c v_cmp_eq_f32 vcc, 1.0, v24
+            0x0230_3080, // 520 v_cndmask_b32 v24, 0, v24, vcc
+            0x1030_3718, // 524 v_mul_f32 v24, v24, v27 (the title's at 0x51c)
+            0x7E3A_551D, // 528 v_rcp_f32 v29, v29
+            0xD508_011C, // 52c v_mul_f32 v28, abs(v28), v29
+            0x0002_3B1C,
+            0xD508_801C, // 534 v_mul_f32 v28, v28, 4.0 clamp
+            0x0001_ED1C,
+            0x0838_38F2, // 53c v_sub_f32 v28, 1.0, v28
+            0x2036_38FF, // 540 v_max_f32 v27, lit(0x38d1b717), v28
+            0x38D1_B717,
+            0x1030_3718, // 548 v_mul_f32 v24, v24, v27
+            0x7C22_3080, // 54c v_cmpx_lt_f32 exec, 0, v24
+            0xBF88_000D, // 550 s_cbranch_execz to 0x588
+            // 554 s_nop 0; 558 s_nop 0
+        ],
+    },
     // VS_WaterResolveTiled_Variant 24abbd85477b8da6, the vertex program of the four water surface
     // draws (PS_ResolveDeferred_0..3): six vertices for each 128x128 block of the screen, the
     // block the vertex number / 6, two triangles that cover it. The corner comes from bits 1
